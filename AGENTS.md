@@ -1,5 +1,7 @@
 # Agent guide
 
+For the hosted production proxy, follow the internal Facilitator EKS release guide under k8s/aws-production. Keep all hosted manifests, image references, operator settings and credentials outside this public repository. The self-hosting guide is for independent deployments.
+
 Read [CONTRIBUTING.md](CONTRIBUTING.md) first; everything there applies.
 
 ## Keep documentation accurate

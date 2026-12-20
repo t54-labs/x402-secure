@@ -1,5 +1,7 @@
 # X-402 Proxy Server
 
+This directory contains proxy source. For your own instance follow the [self-hosting guide](../docs/DEVELOPMENT.md). Hosted service releases use a separate, private deployment configuration.
+
 A FastAPI-based proxy that validates AP2 (Agent Payments Protocol) evidence and forwards payments to upstream x402 facilitators.
 
 **Note:** This is an internal service package, not published to PyPI. For the client SDK, see `packages/x402-secure`.

@@ -2,6 +2,10 @@
 
 This guide is for developers who want to contribute to x402-secure or deploy their own instance.
 
+## Hosted service boundary
+
+The hosted proxy runs on Amazon EKS. Maintainers update its image by digest in the internal Facilitator production manifests. Use the operator guide in that repository under k8s/aws-production for the release and rollback procedure. Never use a self-hosted Compose file or a retired GKE deployment to update the hosted service.
+
 ## Table of Contents
 
 1. [Architecture Overview](#architecture-overview)

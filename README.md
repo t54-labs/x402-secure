@@ -9,6 +9,8 @@
 
 🚀 **Production Proxy Available**: https://x402-proxy.t54.ai
 
+The hosted proxy has a separate release process. The [self-hosting guide](docs/DEVELOPMENT.md) describes an independent installation. Updating a local container or publishing an SDK does not update the hosted service.
+
 ## 🌟 The Trustline + x402 Stack
 
 **Trustline** is t54's agent-native risk engine that makes autonomous AI payments safe and reliable. It provides:

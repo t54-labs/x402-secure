@@ -9,7 +9,7 @@ description = "x402 Custom Facilitator Proxy"
 readme = "README.md"
 requires-python = ">=3.11,<3.13"
 license = { text = "Apache-2.0" }
-authors = [{ name = "t54 labs", email = "dev@t54.ai" }]
+authors = [{ name = "t54 labs", email = "support@t54.ai" }]
 
 dependencies = [
   "x402==0.2.1",

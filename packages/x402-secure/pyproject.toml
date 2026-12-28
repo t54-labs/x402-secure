@@ -5,7 +5,7 @@ description = "Secure x402 client SDK with agentic payments for buyers and selle
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
-authors = [{ name = "t54 labs", email = "dev@t54.ai" }]
+authors = [{ name = "t54 labs", email = "support@t54.ai" }]
 dependencies = [
   "httpx>=0.25.0",
   "openai>=2.3.0",

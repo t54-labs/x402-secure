@@ -17,7 +17,7 @@ Report privately through either channel:
 
 - **GitHub Security Advisories** (preferred) —
   [Report a vulnerability](https://github.com/t54-labs/x402-secure/security/advisories/new)
-- **Email** — dev@t54.ai
+- **Email** — bounty@t54.ai
 
 Please include:
 
@@ -53,7 +53,7 @@ In scope:
 Out of scope:
 
 - The hosted Trustline risk engine and the hosted proxy at
-  `x402-proxy.t54.ai` — report those to dev@t54.ai directly
+  `x402-proxy.t54.ai` — report those to bounty@t54.ai directly
 - Third-party upstream facilitators
 - Vulnerabilities in dependencies with no exploitable path through this
   codebase (please still tell us, but they are usually not embargoed)

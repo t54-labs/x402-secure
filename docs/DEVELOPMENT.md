@@ -459,5 +459,5 @@ The proxy does not include rate limiting or a CORS policy. Add them at the gatew
 ## Support
 
 - 🐛 Issues: [GitHub Issues](https://github.com/t54-labs/x402-secure/issues)
-- 📧 Email: dev@t54.ai
+- 📧 Email: support@t54.ai
 - 🔒 Security reports: see [SECURITY.md](../SECURITY.md)

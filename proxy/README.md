@@ -144,7 +144,7 @@ Header value: base64 of this JSON (or the `evd.v1;mr=...` mandate reference form
 | Trustline | `RISK_ENGINE_COMPAT=trustline`, `TRUSTLINE_API_URL`, `TRUSTLINE_RISK_SERVICE_TOKEN`, `PUBLIC_API_KEYS_JSON` |
 | Your own engine | `RISK_ENGINE_URL`, optional `RISK_INTERNAL_TOKEN` (Bearer) |
 
-**Your own engine** serves the same contract as this proxy: `POST /risk/session`, `/risk/trace` and `/risk/evaluate`; the last must return `decision`, `decision_id`, `ttl_seconds`.
+**Your own engine** serves the same contract as this proxy: `POST /risk/session`, `/risk/trace` and `/risk/evaluate`; the last must return `decision`, `decision_id` (1 to 256 printable ASCII characters, no spaces) and `ttl_seconds` (an integer). An answer without a valid value for each is a 502 and the payment is not forwarded.
 
 **Trustline** is called at `/api/v1/validation/x402-risk/*` with `TRUSTLINE_RISK_SERVICE_TOKEN`; no other token is used for it.
 

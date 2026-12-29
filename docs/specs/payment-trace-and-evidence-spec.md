@@ -145,6 +145,7 @@ POST /risk/evaluate
   "extra": {}
 }
 ```
+- `decision`, `decision_id` (1 to 256 printable ASCII characters, no spaces) and `ttl_seconds` (integer) are required. A missing or invalid one is a malformed answer (502).
 - Errors: 404 unknown `sid` or `tid`, 400 `tid` not linked to `sid` (Trustline: 404), 410 expired `sid`, 422 invalid inputs
 - With Trustline: `tid` is required; `payment` needs `network`, `payload.authorization` (`from`, `to`, `value`) and `extra.paymentContext` (`asset`, `resource`); the asset must be a USDC contract the `x402` package lists; `from` must be the session's wallet; the decision is `allow` or `deny`.
 - No decision: 502 malformed or unknown answer, 503 risk engine unavailable, 504 risk engine timeout. None of them lets a payment through.

@@ -375,6 +375,24 @@ def _answer(**changes: Any) -> httpx.Response:
         (_answer(decision=["APPROVE"]), 502, "RISK_ENGINE_INVALID_RESPONSE"),
         (_answer(decision_id=""), 502, "RISK_ENGINE_INVALID_RESPONSE"),
         (_answer(decision_id=7), 502, "RISK_ENGINE_INVALID_RESPONSE"),
+        *[
+            (_answer(**changes), 502, "RISK_ENGINE_INVALID_RESPONSE")
+            for changes in (
+                {"decision_id": "  "},
+                {"decision_id": "val_1\n"},
+                {"decision_id": "val_1\r\nX-Injected: 1"},
+                {"decision_id": "val_é"},
+                {"decision_id": "v" * 257},
+                {"decision_id": None},
+                {"reasons": {}},
+                {"reasons": None},
+                {"reasons": "ok"},
+                {"reasons": [1]},
+                {"risk_level": ["low"]},
+                {"risk_level": None},
+                {"risk_level": "unknown"},
+            )
+        ],
         (httpx.Response(200, text="APPROVE"), 502, "RISK_ENGINE_INVALID_RESPONSE"),
         (httpx.Response(200, json=["APPROVE"]), 502, "RISK_ENGINE_INVALID_RESPONSE"),
         (httpx.Response(302, json=APPROVE), 503, "RISK_ENGINE_UNAVAILABLE"),
@@ -468,6 +486,51 @@ def test_own_risk_engine_failures_are_never_a_bare_500(
     monkeypatch.setenv("RISK_ENGINE_URL", "https://trustline.test")
     gateway.answers[path.rsplit("/", 1)[-1]] = answer
     assert gateway.client.post(path, json=PUBLIC_CALLS[path], headers=AUTH).status_code == status
+
+
+ENGINE_ALLOW = {"decision": "allow", "decision_id": "eng_1", "ttl_seconds": 30}
+
+
+def _use_own_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RISK_ENGINE_COMPAT", "")
+    monkeypatch.setenv("RISK_ENGINE_URL", "https://trustline.test")
+
+
+def test_own_risk_engine_sets_the_lifetime_of_its_allow(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_own_engine(monkeypatch)
+    gateway.answers["evaluate"] = httpx.Response(200, json=ENGINE_ALLOW)
+    response = gateway.verify()
+    assert response.status_code == 200, response.text
+    assert 0 < int(response.headers["X-Risk-TTL-Seconds"]) <= 30
+    assert "X-PAYMENT-AUTHORIZATION" in response.headers
+    assert len(gateway.upstream) == 1
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {key: value for key, value in ENGINE_ALLOW.items() if key != "ttl_seconds"},
+        *[{**ENGINE_ALLOW, "ttl_seconds": ttl} for ttl in (None, "30", 30.0, True)],
+        *[{**ENGINE_ALLOW, "decision_id": value} for value in (" ", "a\nb", "", None, 7)],
+        {**ENGINE_ALLOW, "reasons": {}},
+        {**ENGINE_ALLOW, "risk_level": ["low"]},
+        [ENGINE_ALLOW],
+    ],
+)
+def test_a_malformed_allow_from_own_risk_engine_is_refused(
+    gateway: Gateway, monkeypatch: pytest.MonkeyPatch, answer: Any
+) -> None:
+    _use_own_engine(monkeypatch)
+    gateway.answers["evaluate"] = httpx.Response(200, json=answer)
+    response = gateway.verify()
+    assert response.status_code == 502, response.text
+    assert response.json()["error"]["code"] == "RISK_ENGINE_INVALID_RESPONSE"
+    assert "X-PAYMENT-AUTHORIZATION" not in response.headers
+    assert gateway.upstream == []
+    direct = gateway.client.post("/risk/evaluate", json=evaluate_body(), headers=AUTH)
+    assert direct.status_code == 502
 
 
 def test_a_missing_risk_engine_url_is_a_503(

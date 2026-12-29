@@ -8,13 +8,13 @@ import os
 import uuid as _uuid
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Dict, Optional, Union
+from typing import Annotated, Any, Dict, Literal, Optional, Union
 
 import httpx
 from cachetools import TTLCache
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator
 
 from .public_auth import require_public_caller
 from .trustline_risk import (
@@ -122,15 +122,33 @@ class EvaluateRequest(BaseModel):
     mandate: Optional[MandateMeta] = None
 
 
+# The id is sent back in a response header, so it is printable ASCII without spaces.
+DecisionId = Annotated[str, Field(pattern=r"^[\x21-\x7e]{1,256}$")]
+
+
 class EvaluateResponse(BaseModel):
     decision: Decision
     reasons: list[str] = Field(default_factory=list)
-    decision_id: str
-    ttl_seconds: int = 300
+    decision_id: DecisionId
+    # No default: an allow lasts only as long as whoever decided it says.
+    ttl_seconds: StrictInt
     used_mandate: bool = False
     warnings: list[str] = Field(default_factory=list)
     risk_level: RiskLevel = RiskLevel.low
     extra: Dict[str, Any] = Field(default_factory=dict)
+
+
+class TrustlineDecision(BaseModel):
+    """What Trustline's x402 risk API answers. Every field is required; anything else is a 502."""
+
+    decision: Literal["APPROVE", "DECLINE"]
+    decision_id: DecisionId
+    risk_level: Literal["low", "medium", "high", "critical"]
+    reasons: list[str]
+
+
+# Trustline returns no lifetime; this proxy lets its approval stand for this long.
+TRUSTLINE_DECISION_TTL_SECONDS = 300
 
 
 def _risk_engine_url() -> str:
@@ -211,18 +229,13 @@ async def evaluate_with_trustline(req: EvaluateRequest) -> EvaluateResponse:
     data = await post_trustline_risk(
         "evaluate", {"session_id": req.sid, "trace_id": req.tid, "payment": payment}
     )
-    decision = {"APPROVE": Decision.allow, "DECLINE": Decision.deny}.get(str(data.get("decision")))
-    if decision is None or not data.get("decision_id"):
-        raise HTTPException(status_code=502, detail="Invalid response from risk engine")
-    level = data.get("risk_level")
-    return _validated(
-        EvaluateResponse,
-        {
-            "decision": decision,
-            "decision_id": data["decision_id"],
-            "reasons": data.get("reasons") or [],
-            "risk_level": level if level in {"low", "medium"} else RiskLevel.high,
-        },
+    answer: TrustlineDecision = _validated(TrustlineDecision, data)
+    return EvaluateResponse(
+        decision=Decision.allow if answer.decision == "APPROVE" else Decision.deny,
+        decision_id=answer.decision_id,
+        ttl_seconds=TRUSTLINE_DECISION_TTL_SECONDS,
+        reasons=answer.reasons,
+        risk_level=RiskLevel.high if answer.risk_level == "critical" else answer.risk_level,
     )
 
 

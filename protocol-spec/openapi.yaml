@@ -267,11 +267,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [decision, decision_id]
+                required: [decision, decision_id, ttl_seconds]
                 properties:
                   decision: { type: string, enum: [allow, deny, review] }
-                  decision_id: { type: string }
-                  ttl_seconds: { type: integer, default: 300 }
+                  decision_id: { type: string, pattern: '^[\x21-\x7e]{1,256}$' }
+                  ttl_seconds: { type: integer }
                   reasons: { type: array, items: { type: string } }
                   risk_level: { type: string, enum: [high, medium, low], default: low }
                   used_mandate: { type: boolean, default: false }

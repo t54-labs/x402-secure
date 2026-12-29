@@ -595,7 +595,9 @@ def test_proxy_risk_review_blocks_verify(monkeypatch) -> None:
     from x402_proxy.risk_routes import Decision, EvaluateResponse
 
     async def needs_review(*args, **kwargs):
-        return EvaluateResponse(decision=Decision.review, decision_id="manual_review")
+        return EvaluateResponse(
+            decision=Decision.review, decision_id="manual_review", ttl_seconds=300
+        )
 
     route = next(route for route in client.app.routes if route.path == "/risk/evaluate")
     monkeypatch.setattr(route.dependant, "call", needs_review)

@@ -1456,7 +1456,7 @@ async def _evaluate_with_risk_route(
     try:
         return EvaluateResponse.model_validate(result.json())
     except ValueError as exc:
-        raise HTTPException(status_code=502, detail="Invalid risk response") from exc
+        raise HTTPException(status_code=502, detail="Invalid response from risk engine") from exc
 
 
 async def _evaluate_public_risk(

@@ -30,7 +30,9 @@ from .headers import (
     parse_x_payment_secure,
     parse_x_verifiable_intent,
 )
-from .risk_routes import Decision, EvaluateResponse
+from .public_auth import require_public_caller
+from .risk_routes import Decision, EvaluateRequest, EvaluateResponse, evaluate_with_trustline
+from .trustline_risk import local_risk_enabled, trustline_risk_enabled
 
 # Optional deps
 try:  # pragma: no cover - optional dependency path
@@ -653,6 +655,16 @@ def _error_code_from_message(msg: str) -> str:
         "verifiable intent required": "VI_EVIDENCE_MISSING",
         "ap2 payment mandate required": "AP2_PAYMENT_MANDATE_MISSING",
         "trace context required": "TRACE_CONTEXT_MISSING",
+        # Risk engine outcomes that are not a decision
+        "risk session not found": "RISK_SESSION_NOT_FOUND",
+        "risk session expired": "RISK_SESSION_EXPIRED",
+        "risk trace not found": "RISK_TRACE_NOT_FOUND",
+        "payer differs from the risk session wallet": "RISK_PAYER_MISMATCH",
+        "unsupported payment asset": "RISK_ASSET_UNSUPPORTED",
+        "risk engine timed out": "RISK_ENGINE_TIMEOUT",
+        "risk engine unavailable": "RISK_ENGINE_UNAVAILABLE",
+        "risk engine is not configured": "RISK_ENGINE_UNAVAILABLE",
+        "invalid response from risk engine": "RISK_ENGINE_INVALID_RESPONSE",
     }
     for k, v in mapping.items():
         if k in m:
@@ -1275,11 +1287,6 @@ def build_public_vi_receipt_payload(
     }
 
 
-def _proxy_local_risk_enabled() -> bool:
-    """Check if proxy should use local risk storage instead of forwarding."""
-    return os.getenv("PROXY_LOCAL_RISK", "0").lower() in {"1", "true", "yes"}
-
-
 _AUTHORIZATION_HEADER = "X-PAYMENT-AUTHORIZATION"
 
 
@@ -1430,10 +1437,10 @@ async def _public_gate_inputs(body: ProxyVerifyRequest, request: Request, cfg: P
     return binding, evaluate_json, vi_payload
 
 
-async def _evaluate_public_risk(
+async def _evaluate_with_risk_route(
     request: Request, cfg: ProxyRuntimeConfig, payload: dict
 ) -> EvaluateResponse:
-    if _proxy_local_risk_enabled():
+    if local_risk_enabled():
         url = "http://proxy-local"
         transport = ASGITransport(app=request.app)
     else:
@@ -1444,11 +1451,21 @@ async def _evaluate_public_risk(
     async with httpx.AsyncClient(timeout=cfg.timeout_s, transport=transport) as client:
         result = await client.post(f"{url}/risk/evaluate", json=payload, headers=headers)
     if result.status_code != 200:
-        raise HTTPException(status_code=result.status_code, detail="Risk evaluation failed")
+        status = result.status_code if result.status_code >= 400 else 502
+        raise HTTPException(status_code=status, detail="Risk evaluation failed")
     try:
-        risk = EvaluateResponse.model_validate(result.json())
+        return EvaluateResponse.model_validate(result.json())
     except ValueError as exc:
         raise HTTPException(status_code=502, detail="Invalid risk response") from exc
+
+
+async def _evaluate_public_risk(
+    request: Request, cfg: ProxyRuntimeConfig, payload: dict
+) -> EvaluateResponse:
+    if trustline_risk_enabled() and not local_risk_enabled():
+        risk = await evaluate_with_trustline(EvaluateRequest.model_validate(payload))
+    else:
+        risk = await _evaluate_with_risk_route(request, cfg, payload)
     if risk.decision != Decision.allow:
         raise HTTPException(status_code=403, detail=f"Risk {risk.decision.value}")
     if risk.ttl_seconds <= 0:
@@ -1488,7 +1505,9 @@ def _public_decision_headers(response: Response, claims: dict) -> None:
             response.headers["X-VI-Evidence-Ref"] = claims["evidence_ref"]
 
 
-@router.post("/verify", response_model=VerifyResponse)
+@router.post(
+    "/verify", response_model=VerifyResponse, dependencies=[Depends(require_public_caller)]
+)
 async def proxy_verify(
     body: ProxyVerifyRequest,
     request: Request,
@@ -1546,7 +1565,9 @@ async def proxy_verify(
         )
 
 
-@router.post("/settle", response_model=SettleResponse)
+@router.post(
+    "/settle", response_model=SettleResponse, dependencies=[Depends(require_public_caller)]
+)
 async def proxy_settle(
     body: ProxySettleRequest,
     request: Request,

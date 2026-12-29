@@ -69,7 +69,8 @@ curl http://localhost:8000/health
 ```
 
 ### Common Issues
-- **"risk endpoints 500"**: Ensure `PROXY_LOCAL_RISK=1` for local mode, or set `RISK_ENGINE_URL` for forward mode.
+- **"risk endpoints return 503"**: Ensure `PROXY_LOCAL_RISK=1` for local mode. Otherwise configure a risk engine and, for Trustline, public API keys; see [proxy/README.md](proxy/README.md#risk-engine-integration).
+- **"401 A valid X-API-Key header is required"**: Pass the gateway's API key to the SDK (`agent_gateway_api_key` / `api_key`).
 - **"/x402/verify returns 503"**: Set `PROXY_PAYMENT_AUTHORIZATION_KEY` to a random secret of at least 32 bytes.
 - **Port in use**: Adjust `PROXY_PORT` in `.env` or free port 8000.
 
@@ -136,6 +137,7 @@ setup_otel_from_env()
 buyer = BuyerClient(BuyerConfig(
     seller_base_url="https://api.example.com",
     agent_gateway_url="https://x402-proxy.t54.ai",
+    agent_gateway_api_key=os.environ["AGENT_GATEWAY_API_KEY"],  # issued by t54
     buyer_private_key=YOUR_PRIVATE_KEY,
     expected_pay_to=os.environ["BUYER_EXPECTED_PAY_TO"],
     expected_asset=os.environ["BUYER_EXPECTED_ASSET"],
@@ -223,6 +225,8 @@ See [`packages/x402-secure/examples/buyer_agent_openai.py`](packages/x402-secure
 ### Quick Integration (10 minutes)
 
 ```python
+import os
+
 # 1. Install SDK (sellers need no extras)
 pip install x402-secure
 
@@ -239,7 +243,7 @@ from x402_secure_client import (
 app = FastAPI()
 
 # Initialize seller client with the gateway URL (SellerClient appends /x402)
-seller = SellerClient("https://x402-proxy.t54.ai")
+seller = SellerClient("https://x402-proxy.t54.ai", api_key=os.environ["AGENT_GATEWAY_API_KEY"])
 
 @app.get("/api/your-service")
 async def your_api(request: Request, param: str):

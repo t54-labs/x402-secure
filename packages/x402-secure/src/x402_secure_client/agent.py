@@ -110,6 +110,7 @@ async def run_agent_payment(
     environment: dict,
     model: str | None = None,
     plan_key: str = "prepare_payment",
+    gateway_api_key: str | None = None,
 ) -> any:
     try:
         from openai import OpenAI  # type: ignore
@@ -140,7 +141,7 @@ async def run_agent_payment(
     buyer._seller_url(endpoint)
 
     # Create session + store trace
-    rc = RiskClient(gateway_url)
+    rc = RiskClient(gateway_url, gateway_api_key or buyer.cfg.agent_gateway_api_key)
     # TODO: When integrating with EIP-8004, pass did:eip8004:{chain_id}:{contract}:{token_id}
     sid = (
         await rc.create_session(agent_did=buyer.address, app_id=None, device={"ua": "x402-agent"})

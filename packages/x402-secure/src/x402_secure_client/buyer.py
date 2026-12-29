@@ -33,6 +33,8 @@ class BuyerConfig:
     expected_pay_to: Optional[str] = None
     expected_asset: Optional[str] = None
     max_amount_atomic: Optional[int] = None
+    # Sent as X-API-Key to agent_gateway_url only, never to the seller.
+    agent_gateway_api_key: Optional[str] = field(default=None, repr=False)
 
 
 class BuyerClient:
@@ -50,7 +52,7 @@ class BuyerClient:
         else:
             self.address = os.getenv("BUYER_ADDRESS") or ("0x" + os.urandom(20).hex())
 
-        self.risk = RiskClient(cfg.agent_gateway_url)
+        self.risk = RiskClient(cfg.agent_gateway_url, cfg.agent_gateway_api_key)
 
     def _seller_url(self, endpoint: str) -> httpx.URL:
         base = httpx.URL(self.cfg.seller_base_url)

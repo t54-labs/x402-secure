@@ -53,6 +53,8 @@ paths:
     post:
       summary: Create risk session
       operationId: createRiskSession
+      security:
+        - PublicApiKey: []
       description: |
         Create a new risk session for an AI agent. This session will be used to track
         agent behavior and make risk decisions through Trustline's logic-level assessment.
@@ -100,6 +102,8 @@ paths:
                 properties:
                   sid: { type: string, format: uuid }
                   expires_at: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/ApiKeyRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '4XX': { $ref: '#/components/responses/Error' }
         '5XX': { $ref: '#/components/responses/Error' }
 
@@ -107,12 +111,15 @@ paths:
     post:
       summary: Store agent trace for a session
       operationId: createRiskTrace
+      security:
+        - PublicApiKey: []
       description: |
         Store comprehensive agent execution trace including reasoning chains, tool calls,
         and runtime behavior. This data is used by Trustline for logic-level risk assessment
         and evidence-based validation.
 
-        agent_trace is optional at the proxy, which does not validate its fields. Send the
+        agent_trace is required when the risk engine is Trustline. The proxy does not validate its
+        fields. Send the
         AgentTraceData fields you have; the risk engine may reject or down-score incomplete traces.
       tags:
         - Risk Management
@@ -152,6 +159,8 @@ paths:
                 required: [tid]
                 properties:
                   tid: { type: string, format: uuid }
+        '401': { $ref: '#/components/responses/ApiKeyRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '4XX': { $ref: '#/components/responses/Error' }
         '5XX': { $ref: '#/components/responses/Error' }
 
@@ -213,11 +222,14 @@ paths:
     post:
       summary: Evaluate payment risk
       operationId: evaluateRisk
+      security:
+        - PublicApiKey: []
       description: |
         Evaluates risk for a session/trace/payment. The proxy calls it during /x402/verify
-        (and /x402/settle when PROXY_SETTLE_RISK_ENABLED=1). The route is mounted on the
-        gateway and requires no authentication. With PROXY_LOCAL_RISK=1 it returns a local
-        decision; with PROXY_LOCAL_RISK=0 it forwards to RISK_ENGINE_URL. A decision obtained
+        (and /x402/settle when PROXY_SETTLE_RISK_ENABLED=1). With PROXY_LOCAL_RISK=1 it returns
+        a local decision; otherwise it asks Trustline (RISK_ENGINE_COMPAT=trustline) or the
+        engine at RISK_ENGINE_URL. Without a decision it answers 502 (malformed or unknown
+        answer), 503 (engine unavailable) or 504 (timeout), never an allow. A decision obtained
         here does not authorize settlement; only /x402/verify issues X-PAYMENT-AUTHORIZATION.
       tags:
         - Risk Management
@@ -230,7 +242,7 @@ paths:
               required: [sid, trace_context, payment]
               properties:
                 sid: { type: string, format: uuid }
-                tid: { type: string, format: uuid, nullable: true }
+                tid: { type: string, format: uuid, nullable: true, description: Required when the risk engine is Trustline }
                 trace_context:
                   type: object
                   required: [tp]
@@ -265,6 +277,8 @@ paths:
                   used_mandate: { type: boolean, default: false }
                   warnings: { type: array, items: { type: string } }
                   extra: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/ApiKeyRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '4XX': { $ref: '#/components/responses/Error' }
         '5XX': { $ref: '#/components/responses/Error' }
 
@@ -483,12 +497,17 @@ paths:
     post:
       summary: Verify payment with risk gating then forward to upstream facilitator
       operationId: proxyVerify
+      security:
+        - PublicApiKey: []
       description: |
         Verify x402 payment with Trustline risk assessment before forwarding to upstream facilitator.
         Supports AP2 integration through X-AP2-EVIDENCE header for enhanced agent payment protection.
         Risk decisions are made based on agent behavior, mandate compliance, and logic-level analysis.
         Returns 503 when the proxy is misconfigured (missing PROXY_PAYMENT_AUTHORIZATION_KEY or
-        invalid PROXY_PUBLIC_MERCHANT_POLICY_JSON).
+        invalid PROXY_PUBLIC_MERCHANT_POLICY_JSON, missing or invalid PUBLIC_API_KEYS_JSON).
+        Only an explicit allow is forwarded upstream. Without a risk decision the answer is 502
+        RISK_ENGINE_INVALID_RESPONSE, 503 RISK_ENGINE_UNAVAILABLE or 504 RISK_ENGINE_TIMEOUT.
+        When the risk engine is Trustline, a missing tid is 422 TRACE_CONTEXT_MISSING.
       tags:
         - x402 Proxy
       parameters:
@@ -571,6 +590,8 @@ paths:
             X-VI-Verified: { schema: { type: string, enum: ["true", "false"] } }
             X-VI-Evidence-Ref: { schema: { type: string } }
         '503': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/ApiKeyRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '4XX': { $ref: '#/components/responses/Error' }
         '5XX': { $ref: '#/components/responses/Error' }
 
@@ -578,6 +599,8 @@ paths:
     post:
       summary: Settle a payment previously allowed by /x402/verify
       operationId: proxySettle
+      security:
+        - PublicApiKey: []
       description: |
         Requires the X-PAYMENT-AUTHORIZATION returned by /x402/verify for the same payment,
         requirements and evidence. PROXY_SETTLE_RISK_ENABLED=1 adds a second risk evaluation.
@@ -677,11 +700,21 @@ paths:
             X-VI-Evidence-Ref: { schema: { type: string } }
             X-VI-Receipt-Status: { schema: { type: string, enum: [recorded, failed] } }
             X-VI-Receipt-ID: { schema: { type: string } }
+        '401': { $ref: '#/components/responses/ApiKeyRequired' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '4XX': { $ref: '#/components/responses/Error' }
         '5XX': { $ref: '#/components/responses/Error' }
 
 components:
   securitySchemes:
+    PublicApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: |
+        Caller key configured by its SHA-256 in PUBLIC_API_KEYS_JSON, with a per-minute limit.
+        Always required when the risk engine is Trustline, optional with another risk engine,
+        unused with PROXY_LOCAL_RISK=1.
     InternalBearerAuth:
       type: http
       scheme: bearer
@@ -1167,6 +1200,18 @@ components:
           description: Completion timestamp (ISO 8601)
 
   responses:
+    ApiKeyRequired:
+      description: X-API-Key is missing or unknown. Nothing was forwarded.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/HTTPError' }
+    RateLimited:
+      description: The key's per-minute limit is used up. Nothing was forwarded.
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/HTTPError' }
     Error:
       description: Error response with stable shape
       content:

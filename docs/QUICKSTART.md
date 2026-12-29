@@ -49,6 +49,7 @@ async def main():
     buyer = BuyerClient(BuyerConfig(
         seller_base_url="https://test.example.com",
         agent_gateway_url="https://x402-proxy.t54.ai",
+        agent_gateway_api_key=os.environ["AGENT_GATEWAY_API_KEY"],  # issued by t54
         buyer_private_key=os.getenv("BUYER_PRIVATE_KEY"),
         expected_pay_to=os.environ["BUYER_EXPECTED_PAY_TO"],
         expected_asset=os.environ["BUYER_EXPECTED_ASSET"],
@@ -109,6 +110,7 @@ async def shopping_agent():
     buyer = BuyerClient(BuyerConfig(
         seller_base_url="https://shop.example.com",
         agent_gateway_url="https://x402-proxy.t54.ai",
+        agent_gateway_api_key=os.environ["AGENT_GATEWAY_API_KEY"],  # issued by t54
         buyer_private_key=os.getenv("BUYER_PRIVATE_KEY"),
         expected_pay_to=os.environ["BUYER_EXPECTED_PAY_TO"],
         expected_asset=os.environ["BUYER_EXPECTED_ASSET"],
@@ -231,6 +233,7 @@ pip install x402-secure flask
 #### FastAPI Example
 
 ```python
+import os
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from x402_secure_client import (
@@ -244,7 +247,7 @@ import base64, json
 app = FastAPI()
 
 # Initialize seller client with the gateway URL (SellerClient appends /x402)
-seller = SellerClient("https://x402-proxy.t54.ai")
+seller = SellerClient("https://x402-proxy.t54.ai", api_key=os.environ["AGENT_GATEWAY_API_KEY"])
 
 @app.get("/api/generate")
 async def generate_content(request: Request, prompt: str):

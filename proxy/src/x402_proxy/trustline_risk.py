@@ -23,13 +23,13 @@ from .internal_facilitator import _trustline_base_url, _trustline_validation_pat
 
 logger = logging.getLogger(__name__)
 
-# Trustline error codes the caller can act on, with the message this proxy answers.
+# Trustline error codes the caller can act on, with the status and message this proxy answers.
 _CALLER_ERRORS = {
-    "session_not_found": "Risk session not found",
-    "session_expired": "Risk session expired",
-    "trace_not_found": "Risk trace not found for this session",
-    "trace_too_large": "Risk trace too large",
-    "payer_not_session_wallet": "Payer differs from the risk session wallet",
+    "session_not_found": (404, "Risk session not found"),
+    "session_expired": (410, "Risk session expired"),
+    "trace_not_found": (404, "Risk trace not found for this session"),
+    "trace_too_large": (413, "Risk trace too large"),
+    "payer_not_session_wallet": (422, "Payer differs from the risk session wallet"),
 }
 
 
@@ -51,8 +51,9 @@ def _error(path: str, response: httpx.Response) -> HTTPException:
         code = detail.get("code") if isinstance(detail, dict) else None
     except (ValueError, AttributeError):
         code = None
-    if response.status_code < 500 and code in _CALLER_ERRORS:
-        return HTTPException(status_code=response.status_code, detail=_CALLER_ERRORS[code])
+    if response.status_code < 500 and isinstance(code, str) and code in _CALLER_ERRORS:
+        status, message = _CALLER_ERRORS[code]
+        return HTTPException(status_code=status, detail=message)
     if response.status_code == 422:
         return HTTPException(status_code=422, detail="Risk engine rejected the request")
     # The rest is between this deployment and Trustline: credential, limit, missing route, outage.

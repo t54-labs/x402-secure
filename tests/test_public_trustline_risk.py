@@ -384,12 +384,12 @@ def _answer(**changes: Any) -> httpx.Response:
         (httpx.ConnectError("refused"), 503, "RISK_ENGINE_UNAVAILABLE"),
         (httpx.ReadTimeout("slow"), 504, "RISK_ENGINE_TIMEOUT"),
         (
-            httpx.Response(404, json={"detail": {"code": "session_not_found"}}),
+            httpx.Response(422, json={"detail": {"code": "session_not_found"}}),
             404,
             "RISK_SESSION_NOT_FOUND",
         ),
         (
-            httpx.Response(404, json={"detail": {"code": "trace_not_found"}}),
+            httpx.Response(422, json={"detail": {"code": "trace_not_found"}}),
             404,
             "RISK_TRACE_NOT_FOUND",
         ),
@@ -404,6 +404,7 @@ def _answer(**changes: Any) -> httpx.Response:
             "RISK_PAYER_MISMATCH",
         ),
         (httpx.Response(422, json={"detail": [{"msg": "x"}]}), 422, "UNSPECIFIED"),
+        (httpx.Response(422, json={"detail": {"code": ["x"]}}), 422, "UNSPECIFIED"),
         (httpx.Response(404, text="no route"), 503, "RISK_ENGINE_UNAVAILABLE"),
     ],
 )

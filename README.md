@@ -225,12 +225,11 @@ See [`packages/x402-secure/examples/buyer_agent_openai.py`](packages/x402-secure
 ### Quick Integration (10 minutes)
 
 ```python
-import os
-
 # 1. Install SDK (sellers need no extras)
 pip install x402-secure
 
 # 2. Add to your FastAPI app
+import os
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from x402_secure_client import (

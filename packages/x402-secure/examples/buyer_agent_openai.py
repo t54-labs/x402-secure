@@ -63,6 +63,7 @@ async def main() -> None:
     cfg = BuyerConfig(
         seller_base_url=seller_base,
         agent_gateway_url=gateway,
+        agent_gateway_api_key=os.getenv("AGENT_GATEWAY_API_KEY"),
         network=network,
         buyer_private_key=os.getenv("BUYER_PRIVATE_KEY"),
         expected_pay_to=os.environ["BUYER_EXPECTED_PAY_TO"],

@@ -6,7 +6,7 @@ Summary
 - `trace_context` travels only in `X-PAYMENT-SECURE` using W3C Trace Context.
 - `X-AP2-EVIDENCE` carries either a mandate reference (`evd.v1`) or base64 signed AP2 evidence JSON; it never carries `trace_context`.
 - The proxy does not store or fetch mandates; it forwards the mandate reference to the risk engine.
-- Transport: TLS client→proxy. Proxy→risk engine uses HTTPS (deploy-dependent) with a bearer token (`RISK_INTERNAL_TOKEN`). `/x402/verify` returns an HMAC-signed `X-PAYMENT-AUTHORIZATION` that `/x402/settle` requires.
+- Transport: TLS client→proxy. Proxy→risk engine uses HTTPS (deploy-dependent) with a bearer token (`TRUSTLINE_RISK_SERVICE_TOKEN` for Trustline, `RISK_INTERNAL_TOKEN` for another engine). `/x402/verify` returns an HMAC-signed `X-PAYMENT-AUTHORIZATION` that `/x402/settle` requires.
 
 Relationship: X-PAYMENT-SECURE and Agent Trace Context
 - X-PAYMENT-SECURE carries the W3C `traceparent` and an optional `ts` value for correlation/observability.
@@ -68,7 +68,7 @@ Headers
 - With `PROXY_SETTLE_RISK_ENABLED=1` the proxy also re-runs `/risk/evaluate` at settle.
 - Verify and settle also return `X-Request-ID`. Successful responses add `X-Risk-Decision`, `X-Risk-Decision-ID`, `X-Risk-TTL-Seconds`, and when VI was assessed `X-VI-Decision`, `X-VI-Decision-ID`, `X-VI-Verified`, `X-VI-Evidence-Ref`; settle adds `X-VI-Receipt-Status` (`recorded`|`failed`) and `X-VI-Receipt-ID`.
 
-4) X-RISK-TRACE (optional)
+4) X-RISK-TRACE (optional; with Trustline a `tid` is required from here or from `ts`)
 - `tid` returned by `POST /risk/trace`; UUID v1 or v4. If absent, the proxy reads `tid` from the `ts` field of `X-PAYMENT-SECURE`.
 
 5) X-VERIFIABLE-INTENT (optional)
@@ -92,19 +92,23 @@ Mandate Storage
 
 Risks API
 
+Public API Keys
+- `POST /risk/*`, `/x402/verify` and `/x402/settle` take `X-API-Key`. Missing or unknown → 401; over the key's per-minute limit → 429 with `Retry-After`. Body: `{"detail": "..."}`. Neither reaches the risk engine.
+- Required when the risk engine is Trustline, optional with another engine, unused with `PROXY_LOCAL_RISK=1`. The proxy sets no CORS policy.
+
 POST /risk/session
 - Caller: Buyer agent (client SDK). Public entrypoint on the proxy; forwards to the risk engine unless `PROXY_LOCAL_RISK=1`.
-- Auth: none on the proxy. The proxy applies no rate limits or CORS policy; deployments must add them at the edge.
+- Auth: `X-API-Key` when the deployment configures keys (always with Trustline); see "Public API Keys" below.
 - Request: `{ "agent_did": "0x...wallet", "wallet_address": "0x...wallet", "agent_endpoint": "optional", "app_id": "optional", "device": { ... } }`
 - Response: `{ "sid": "uuid", "expires_at": "RFC3339" }`
 - Errors: 422 invalid (e.g. `wallet_address` not a 0x EVM address)
 
 POST /risk/trace
 - Caller: Buyer agent (client SDK). Public entrypoint on the proxy; forwards to the risk engine unless `PROXY_LOCAL_RISK=1`.
-- Auth: none on the proxy. The proxy applies no rate limits or CORS policy; deployments must add them at the edge.
+- Auth: `X-API-Key` when the deployment configures keys (always with Trustline); see "Public API Keys" below.
 - Request: `{ "sid": "uuid", "agent_trace": { ... }, "fingerprint": { ... }, "telemetry": { ... } }`
 - Response: `{ "tid": "uuid" }`
-- Errors: 404 unknown `sid`, 422 invalid
+- Errors: 404 unknown `sid`, 410 expired `sid`, 413 trace too large, 422 invalid (with Trustline, also a missing `agent_trace`)
 
 POST /risk/evaluate
 - Request JSON
@@ -141,7 +145,10 @@ POST /risk/evaluate
   "extra": {}
 }
 ```
-- Errors: 404 unknown `sid` or `tid`, 400 `tid` not linked to `sid`, 422 invalid inputs
+- `decision`, `decision_id` (1 to 256 printable ASCII characters, no spaces) and `ttl_seconds` (integer) are required. A missing or invalid one is a malformed answer (502).
+- Errors: 404 unknown `sid` or `tid`, 400 `tid` not linked to `sid` (Trustline: 404), 410 expired `sid`, 422 invalid inputs
+- With Trustline: `tid` is required; `payment` needs `network`, `payload.authorization` (`from`, `to`, `value`) and `extra.paymentContext` (`asset`, `resource`); the asset must be a USDC contract the `x402` package lists; `from` must be the session's wallet; the decision is `allow` or `deny`.
+- No decision: 502 malformed or unknown answer, 503 risk engine unavailable, 504 risk engine timeout. None of them lets a payment through.
 - Behavior (risk engine): If mandate fetch/hash fails, proceed without mandate (emit `warnings`), unless tenant policy requires mandate → 422
 - Any decision other than `allow` makes `/x402/verify` answer 403 (`RISK_DENIED` / `RISK_REVIEW`).
 
@@ -187,8 +194,12 @@ Logging & Privacy
 Error Codes (Gateway)
 - 400: any malformed header (codes listed under "Gateway/Backend Behavior"), including missing or malformed `X-RISK-SESSION`
 - 403: risk deny/review (`RISK_DENIED` / `RISK_REVIEW`); missing or invalid settle authorization (`PAYMENT_AUTHORIZATION_REQUIRED`)
-- 422: AP2 evidence or policy failures
-- 503: missing or too short `PROXY_PAYMENT_AUTHORIZATION_KEY`
+- 401 / 429: public API key missing, unknown or over its limit
+- 404 / 410: `RISK_SESSION_NOT_FOUND`, `RISK_TRACE_NOT_FOUND`, `RISK_SESSION_EXPIRED`
+- 422: AP2 evidence or policy failures; `TRACE_CONTEXT_MISSING`, `RISK_PAYER_MISMATCH`, `RISK_ASSET_UNSUPPORTED`
+- 502: `RISK_ENGINE_INVALID_RESPONSE`
+- 503: missing or too short `PROXY_PAYMENT_AUTHORIZATION_KEY`; public API keys missing or invalid in the configuration; `RISK_ENGINE_UNAVAILABLE`
+- 504: `RISK_ENGINE_TIMEOUT`
 
 Rationale
 - Data minimization: mandates live in shared storage; the risk engine fetches by reference.

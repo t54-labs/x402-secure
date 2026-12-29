@@ -20,12 +20,13 @@ class SettlementUnknown(RuntimeError):
 
 
 class SellerClient:
-    def __init__(self, gateway_base_url: str):
+    def __init__(self, gateway_base_url: str, api_key: Optional[str] = None):
         """
         Initialize SellerClient with the agent gateway base URL.
 
         Args:
             gateway_base_url: Base URL of the agent gateway.
+            api_key: The gateway's X-API-Key.
         """
         if not gateway_base_url:
             raise ValueError("gateway_base_url required")
@@ -33,7 +34,12 @@ class SellerClient:
         proxy_base = f"{base}/x402"
         self.verify_url = f"{proxy_base}/verify"
         self.settle_url = f"{proxy_base}/settle"
-        self.http = httpx.AsyncClient(timeout=15.0, follow_redirects=False)
+        # One verify runs a risk evaluation and then the upstream facilitator call.
+        self.http = httpx.AsyncClient(
+            timeout=30.0,
+            follow_redirects=False,
+            headers={"X-API-Key": api_key} if api_key else None,
+        )
         self.last_vi_headers: Dict[str, str] = {}
 
     @staticmethod

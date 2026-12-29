@@ -579,3 +579,19 @@ class TestAgentIntegration:
                 assert hasattr(risk_client, "create_session")
                 assert hasattr(risk_client, "create_trace")
                 assert hasattr(buyer_client, "execute_paid_request")
+
+
+def test_the_gateway_key_goes_to_the_gateway_and_not_to_the_seller():
+    from x402_secure_client import BuyerClient, BuyerConfig, SellerClient
+
+    cfg = BuyerConfig(
+        seller_base_url="http://seller.test",
+        agent_gateway_url="http://gateway.test",
+        agent_gateway_api_key="gateway-key",
+    )
+    buyer = BuyerClient(cfg)
+    assert buyer.risk.http.headers["X-API-Key"] == "gateway-key"
+    assert "X-API-Key" not in buyer.http.headers
+    assert "gateway-key" not in repr(cfg)
+    assert SellerClient("http://gateway.test", "k").http.headers["X-API-Key"] == "k"
+    assert "X-API-Key" not in SellerClient("http://gateway.test").http.headers

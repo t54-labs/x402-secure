@@ -21,7 +21,7 @@ load_dotenv()
 app = FastAPI(title="Seller Example (OSS)")
 
 GATEWAY = os.getenv("AGENT_GATEWAY_URL", "http://localhost:8000")
-seller_sdk = SellerClient(GATEWAY)
+seller_sdk = SellerClient(GATEWAY, api_key=os.getenv("AGENT_GATEWAY_API_KEY"))
 
 
 @app.get("/api/market-data")

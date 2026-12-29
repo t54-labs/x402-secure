@@ -53,6 +53,7 @@ OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")  # If using OpenAI
 buyer = BuyerClient(BuyerConfig(
     seller_base_url="https://api.example.com",
     agent_gateway_url="https://x402-proxy.t54.ai",
+    agent_gateway_api_key=os.environ["AGENT_GATEWAY_API_KEY"],  # issued by t54
     buyer_private_key=BUYER_PRIVATE_KEY,
     expected_pay_to=os.environ["BUYER_EXPECTED_PAY_TO"],
     expected_asset=os.environ["BUYER_EXPECTED_ASSET"],
@@ -62,8 +63,13 @@ buyer = BuyerClient(BuyerConfig(
 
 
 # Initialize risk client
-risk_client = RiskClient("https://x402-proxy.t54.ai")
+risk_client = RiskClient("https://x402-proxy.t54.ai", api_key=os.environ["AGENT_GATEWAY_API_KEY"])
 ```
+
+The hosted gateway needs an API key on every risk and payment call (`X-API-Key`; 401 without it,
+429 with `Retry-After` over the key's rate limit). The SDK sends it to the gateway only, never to
+the seller. Always upload the agent trace and pass its `tid`: a payment without a trace is refused
+with 422 `TRACE_CONTEXT_MISSING`, and the payer must be the wallet the risk session was opened for.
 
 Set `BUYER_EXPECTED_PAY_TO` and `BUYER_EXPECTED_ASSET` to the configured seller address
 and payment token contract. Set `BUYER_MAX_AMOUNT_ATOMIC` to the per-payment limit in
@@ -458,6 +464,7 @@ See `packages/x402-secure/examples/README.md` for details.
 ### 3. Integration Tests
 
 ```python
+import os
 import pytest
 from x402_secure_client import (
     BuyerClient, BuyerConfig, RiskClient,

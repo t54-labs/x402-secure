@@ -42,6 +42,7 @@ pip install x402-secure[agent]
 ### 1. FastAPI Integration
 
 ```python
+import os
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from x402_secure_client import (
@@ -56,7 +57,7 @@ import json
 app = FastAPI()
 
 # Initialize seller client with the gateway URL (SellerClient appends /x402)
-seller = SellerClient("https://x402-proxy.t54.ai")
+seller = SellerClient("https://x402-proxy.t54.ai", api_key=os.environ["AGENT_GATEWAY_API_KEY"])
 
 @app.post("/api/v1/generate-text")
 async def generate_text(request: Request, prompt: str):
@@ -126,6 +127,7 @@ async def generate_text(request: Request, prompt: str):
 ### 2. Flask Integration
 
 ```python
+import os
 from flask import Flask, request, jsonify
 from x402_secure_client import (
     PaymentVerificationError,
@@ -178,7 +180,7 @@ def analyze_data():
     # SellerClient is async-only. Its httpx.AsyncClient cannot be reused across
     # event loops, so create one per call inside the loop that asyncio.run starts.
     async def _verify_and_settle():
-        seller = SellerClient(GATEWAY_URL)
+        seller = SellerClient(GATEWAY_URL, api_key=os.environ["AGENT_GATEWAY_API_KEY"])
         try:
             return await seller.verify_then_settle(
                 payment_data,
@@ -246,9 +248,14 @@ Risk evaluation happens **inside the proxy** before payment verification reaches
 4. If `deny` or `review`, the proxy returns 403 with an error body (`RISK_DENIED` or `RISK_REVIEW`); `SellerClient` raises `PaymentVerificationError`
 5. If `allow`, the proxy forwards the request to the upstream facilitator
 
+If the risk engine cannot decide, the proxy never lets the payment through: it answers 503 (`RISK_ENGINE_UNAVAILABLE`), 504 (`RISK_ENGINE_TIMEOUT`) or 502 (`RISK_ENGINE_INVALID_RESPONSE`), and nothing is forwarded upstream. The buyer must have uploaded an agent trace; without its `tid` the proxy answers 422 (`TRACE_CONTEXT_MISSING`).
+
+The hosted gateway needs an API key (`X-API-Key`, passed as `api_key`). One verify includes a risk evaluation that usually takes a few seconds, so keep your own request timeout at 30 seconds or more.
+
 ### Handling Risk Decisions
 
 ```python
+import os
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from x402_secure_client import (
@@ -261,7 +268,7 @@ import base64
 import json
 
 app = FastAPI()
-seller = SellerClient("https://x402-proxy.t54.ai")  # SellerClient appends /x402
+seller = SellerClient("https://x402-proxy.t54.ai", api_key=os.environ["AGENT_GATEWAY_API_KEY"])  # SellerClient appends /x402
 
 @app.post("/api/premium-feature")
 async def premium_feature(request: Request):
@@ -524,6 +531,7 @@ For updates on these features, see our [GitHub roadmap](https://github.com/t54-l
 ## Example: Complete API Implementation
 
 ```python
+import os
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from x402_secure_client import (
@@ -540,7 +548,7 @@ app = FastAPI(title="AI Service API")
 logger = logging.getLogger(__name__)
 
 # Initialize seller client with the gateway URL (SellerClient appends /x402)
-seller = SellerClient("https://x402-proxy.t54.ai")
+seller = SellerClient("https://x402-proxy.t54.ai", api_key=os.environ["AGENT_GATEWAY_API_KEY"])
 
 
 def payment_requirements_for(request: Request) -> dict:

@@ -2,22 +2,32 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
-import json
+import asyncio
 import logging
 import os
 import uuid as _uuid
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, Dict, Optional, Union
+from typing import Annotated, Any, Dict, Literal, Optional, Union
 
 import httpx
 from cachetools import TTLCache
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator
+
+from .public_auth import require_public_caller
+from .trustline_risk import (
+    local_risk_enabled,
+    post_trustline_risk,
+    risk_timeout_s,
+    trustline_payment,
+    trustline_risk_enabled,
+)
 
 router = APIRouter(prefix="/risk", tags=["risk-public"])
 logger = logging.getLogger(__name__)
+_PUBLIC = [Depends(require_public_caller)]
 
 
 class RiskSessionRequest(BaseModel):
@@ -112,21 +122,39 @@ class EvaluateRequest(BaseModel):
     mandate: Optional[MandateMeta] = None
 
 
+# The id is sent back in a response header, so it is printable ASCII without spaces.
+DecisionId = Annotated[str, Field(pattern=r"^[\x21-\x7e]{1,256}$")]
+
+
 class EvaluateResponse(BaseModel):
     decision: Decision
     reasons: list[str] = Field(default_factory=list)
-    decision_id: str
-    ttl_seconds: int = 300
+    decision_id: DecisionId
+    # No default: an allow lasts only as long as whoever decided it says.
+    ttl_seconds: StrictInt
     used_mandate: bool = False
     warnings: list[str] = Field(default_factory=list)
     risk_level: RiskLevel = RiskLevel.low
     extra: Dict[str, Any] = Field(default_factory=dict)
 
 
+class TrustlineDecision(BaseModel):
+    """What Trustline's x402 risk API answers. Every field is required; anything else is a 502."""
+
+    decision: Literal["APPROVE", "DECLINE"]
+    decision_id: DecisionId
+    risk_level: Literal["low", "medium", "high", "critical"]
+    reasons: list[str]
+
+
+# Trustline returns no lifetime; this proxy lets its approval stand for this long.
+TRUSTLINE_DECISION_TTL_SECONDS = 300
+
+
 def _risk_engine_url() -> str:
     url = os.getenv("RISK_ENGINE_URL")
     if not url:
-        raise HTTPException(status_code=500, detail="RISK_ENGINE_URL not configured")
+        raise HTTPException(status_code=503, detail="RISK_ENGINE_URL not configured")
     return url.rstrip("/")
 
 
@@ -135,41 +163,80 @@ def _auth_headers() -> Dict[str, str]:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
-def _external_compat_enabled() -> bool:
-    compat = os.getenv("RISK_ENGINE_COMPAT", "")
-    return compat.lower() in {"trustline", "tl", "on", "true", "1"}
+async def _forward_to_risk_engine(path: str, req: BaseModel) -> Dict[str, Any]:
+    """POST to a self-hosted risk engine that serves the same /risk/* contract as this proxy."""
+    url = f"{_risk_engine_url()}/risk/{path}"
+    try:
+        async with asyncio.timeout(risk_timeout_s()):
+            async with httpx.AsyncClient(timeout=risk_timeout_s()) as client:
+                r = await client.post(url, json=req.model_dump(), headers=_auth_headers())
+    except (TimeoutError, httpx.TimeoutException) as exc:
+        raise HTTPException(status_code=504, detail="Risk engine timed out") from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=503, detail="Risk engine unavailable") from exc
+    if r.status_code != 200:
+        status = r.status_code if r.status_code >= 400 else 502
+        raise HTTPException(status_code=status, detail=r.text)
+    ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype != "application/json":
+        raise HTTPException(status_code=502, detail="invalid content-type from risk engine")
+    try:
+        body = r.json()
+        if isinstance(body, dict):
+            return body
+    except ValueError:
+        pass
+    raise HTTPException(status_code=502, detail="Invalid response from risk engine")
 
 
-def _adapt_payload_for_external_api(payload: Dict[str, Any], endpoint: str) -> Dict[str, Any]:
-    """Adapt payload for external Risk Engine compatibility.
+def _validated(model: type[BaseModel], data: Dict[str, Any]) -> Any:
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        logger.error("Risk engine response failed validation: %d errors", exc.error_count())
+        raise HTTPException(status_code=502, detail="Invalid response from risk engine") from exc
 
-    - Session: Map to agent_id (priority: agent_did > wallet_address), ensure device exists
-    - Trace: fingerprint/telemetry dict -> JSON string (Trustline requires string|null)
-    """
-    p: Dict[str, Any] = dict(payload)
 
-    # Session create
-    if endpoint.endswith("/risk/session"):
-        # Priority: agent_did first, then wallet_address
-        if p.get("agent_did"):
-            p["agent_id"] = p["agent_did"]
-        elif p.get("wallet_address"):
-            p["agent_id"] = p["wallet_address"]
+async def _create_trustline_session(req: RiskSessionRequest) -> RiskSessionResponse:
+    ua = (req.device or {}).get("ua")
+    payload = {"wallet_address": req.wallet_address}
+    if isinstance(ua, str) and ua:
+        payload["device_ua"] = ua[:512]
+    data = await post_trustline_risk("session", payload)
+    return _validated(
+        RiskSessionResponse, {"sid": data.get("session_id"), "expires_at": data.get("expired_at")}
+    )
 
-        if "agent_id" in p and "device" not in p:
-            p["device"] = {"ua": "x402-proxy"}
 
-        # Keep only fields recognized by external risk engine (compatibility mode)
-        p = {k: p[k] for k in ("agent_id", "app_id", "device") if k in p}
+async def _create_trustline_trace(req: RiskTraceRequest) -> RiskTraceResponse:
+    if not req.agent_trace:
+        raise HTTPException(status_code=422, detail="agent_trace is required")
+    payload = {"session_id": req.sid, "agent_trace": req.agent_trace}
+    for key in ("fingerprint", "telemetry"):
+        if getattr(req, key) is not None:
+            payload[key] = getattr(req, key)
+    data = await post_trustline_risk("trace", payload)
+    return _validated(RiskTraceResponse, {"tid": data.get("trace_id")})
 
-    # Trace create
-    if endpoint.endswith("/risk/trace"):
-        for k in ("fingerprint", "telemetry"):
-            v = p.get(k)
-            if isinstance(v, dict):
-                p[k] = json.dumps(v, ensure_ascii=False)
 
-    return p
+async def evaluate_with_trustline(req: EvaluateRequest) -> EvaluateResponse:
+    # The assessment reads the agent's trace; without one there is nothing to approve.
+    if not req.tid:
+        raise HTTPException(status_code=422, detail="Trace context required")
+    payment = trustline_payment(
+        req.payment.network, req.payment.payload, req.payment.extra.get("paymentContext")
+    )
+    data = await post_trustline_risk(
+        "evaluate", {"session_id": req.sid, "trace_id": req.tid, "payment": payment}
+    )
+    answer: TrustlineDecision = _validated(TrustlineDecision, data)
+    return EvaluateResponse(
+        decision=Decision.allow if answer.decision == "APPROVE" else Decision.deny,
+        decision_id=answer.decision_id,
+        ttl_seconds=TRUSTLINE_DECISION_TTL_SECONDS,
+        reasons=answer.reasons,
+        risk_level=RiskLevel.high if answer.risk_level == "critical" else answer.risk_level,
+    )
 
 
 class _LocalStore:
@@ -254,14 +321,10 @@ class _LocalStore:
         )
 
 
-def _local_enabled() -> bool:
-    return os.getenv("PROXY_LOCAL_RISK", "0").lower() in {"1", "true", "yes"}
-
-
 _STORE: Optional[_LocalStore] = None
 
 
-@router.post("/session", response_model=RiskSessionResponse)
+@router.post("/session", response_model=RiskSessionResponse, dependencies=_PUBLIC)
 async def create_session(req: RiskSessionRequest):
     """Create a risk session. Supports local storage or forwarding to external risk engine."""
     global _STORE
@@ -269,7 +332,7 @@ async def create_session(req: RiskSessionRequest):
     # ============================================================================
     # Local Mode: Store session in memory
     # ============================================================================
-    if _local_enabled():
+    if local_risk_enabled():
         if _STORE is None:
             _STORE = _LocalStore()
 
@@ -278,39 +341,13 @@ async def create_session(req: RiskSessionRequest):
 
         return result
 
-    # ============================================================================
-    # Forward Mode: Proxy to external risk engine
-    # ============================================================================
-    base = _risk_engine_url()
-    path = "/risk/session"
-    payload = req.model_dump()
-
-    # Apply compatibility layer if enabled (e.g., Trustline API)
-    if _external_compat_enabled():
-        payload = _adapt_payload_for_external_api(payload, path)
-
-    # Forward request to external risk engine
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        r = await client.post(f"{base}{path}", json=payload, headers=_auth_headers())
-
-    if r.status_code != 200:
-        raise HTTPException(status_code=r.status_code, detail=r.text)
-
-    ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
-    if ctype != "application/json":
-        raise HTTPException(status_code=502, detail="invalid content-type from risk engine")
-
-    # Validate response structure
-    try:
-        response_data = r.json()
-        validated = RiskSessionResponse(**response_data)
-        return validated
-    except Exception as e:
-        logger.error(f"Risk engine response validation failed: {e}, response: {response_data}")
-        raise HTTPException(status_code=502, detail=f"Invalid response from risk engine: {str(e)}")
+    if trustline_risk_enabled():
+        return await _create_trustline_session(req)
+    data = await _forward_to_risk_engine("session", req)
+    return _validated(RiskSessionResponse, data)
 
 
-@router.post("/trace", response_model=RiskTraceResponse)
+@router.post("/trace", response_model=RiskTraceResponse, dependencies=_PUBLIC)
 async def create_trace(req: RiskTraceRequest):
     """Create a trace record linked to a session."""
     global _STORE
@@ -318,7 +355,7 @@ async def create_trace(req: RiskTraceRequest):
     # ============================================================================
     # Local Mode: Store trace in memory
     # ============================================================================
-    if _local_enabled():
+    if local_risk_enabled():
         if _STORE is None:
             _STORE = _LocalStore()
 
@@ -344,43 +381,15 @@ async def create_trace(req: RiskTraceRequest):
 
         return result
 
-    # ============================================================================
-    # Forward Mode: Proxy to external risk engine
-    # ============================================================================
-    base = _risk_engine_url()
-    path = "/risk/trace"
-    payload = req.model_dump()
-
-    # Apply compatibility layer if enabled (e.g., Trustline API)
-    if _external_compat_enabled():
-        payload = _adapt_payload_for_external_api(payload, path)
-
-    # Forward request to external risk engine
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        r = await client.post(f"{base}{path}", json=payload, headers=_auth_headers())
-
-    if r.status_code != 200:
-        raise HTTPException(status_code=r.status_code, detail=r.text)
-
-    ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
-    if ctype != "application/json":
-        raise HTTPException(status_code=502, detail="invalid content-type from risk engine")
-
-    # Validate response structure
-    try:
-        response_data = r.json()
-        # risk engine returns trace_id, we use tid
-        if "trace_id" in response_data and "tid" not in response_data:
-            response_data["tid"] = response_data["trace_id"]
-
-        validated = RiskTraceResponse(**response_data)
-        return validated
-    except Exception as e:
-        logger.error(f"Risk engine response validation failed: {e}, response: {response_data}")
-        raise HTTPException(status_code=502, detail=f"Invalid response from risk engine: {str(e)}")
+    if trustline_risk_enabled():
+        return await _create_trustline_trace(req)
+    data = await _forward_to_risk_engine("trace", req)
+    # Some engines answer trace_id instead of tid.
+    data.setdefault("tid", data.get("trace_id"))
+    return _validated(RiskTraceResponse, data)
 
 
-@router.post("/evaluate", response_model=EvaluateResponse)
+@router.post("/evaluate", response_model=EvaluateResponse, dependencies=_PUBLIC)
 async def evaluate_risk(req: EvaluateRequest):
     """Evaluate risk for a payment request."""
     global _STORE
@@ -388,7 +397,7 @@ async def evaluate_risk(req: EvaluateRequest):
     # ============================================================================
     # Local Mode: Evaluate risk locally
     # ============================================================================
-    if _local_enabled():
+    if local_risk_enabled():
         if _STORE is None:
             _STORE = _LocalStore()
 
@@ -402,43 +411,17 @@ async def evaluate_risk(req: EvaluateRequest):
 
         return result
 
-    # ============================================================================
-    # Forward Mode: Proxy to external risk engine
-    # ============================================================================
-    base = _risk_engine_url()
-    path = "/risk/evaluate"
-    payload = req.model_dump()
-
-    # Apply compatibility layer if enabled (e.g., Trustline API)
-    if _external_compat_enabled():
-        payload = _adapt_payload_for_external_api(payload, path)
-
-    # Forward request to external risk engine
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        r = await client.post(f"{base}{path}", json=payload, headers=_auth_headers())
-
-    if r.status_code != 200:
-        raise HTTPException(status_code=r.status_code, detail=r.text)
-
-    ctype = (r.headers.get("content-type") or "").split(";")[0].strip().lower()
-    if ctype != "application/json":
-        raise HTTPException(status_code=502, detail="invalid content-type from risk engine")
-
-    # Validate response structure
-    try:
-        response_data = r.json()
-        validated = EvaluateResponse(**response_data)
-        return validated
-    except Exception as e:
-        logger.error(f"Risk engine response validation failed: {e}, response: {response_data}")
-        raise HTTPException(status_code=502, detail=f"Invalid response from risk engine: {str(e)}")
+    if trustline_risk_enabled():
+        return await evaluate_with_trustline(req)
+    data = await _forward_to_risk_engine("evaluate", req)
+    return _validated(EvaluateResponse, data)
 
 
 @router.get("/trace/{tid}")
 async def get_trace(tid: str):
     """View stored agent trace context (local mode only)"""
     global _STORE
-    if _local_enabled():
+    if local_risk_enabled():
         if _STORE is None or tid not in _STORE.traces:
             raise HTTPException(status_code=404, detail="tid not found")
         return JSONResponse(content=_STORE.traces[tid])

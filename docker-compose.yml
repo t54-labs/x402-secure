@@ -19,8 +19,10 @@ services:
       - LOG_LEVEL=INFO
       # Optional: Set these for testing with real facilitators
       # - PROXY_LOCAL_RISK=0
-      # - RISK_ENGINE_URL=<TRUSTLINE_API_URL>
-      # - RISK_INTERNAL_TOKEN=your_api_key
+      # - RISK_ENGINE_COMPAT=trustline
+      # - TRUSTLINE_API_URL=<TRUSTLINE_API_URL>
+      # - TRUSTLINE_RISK_SERVICE_TOKEN=your_service_token
+      # - PUBLIC_API_KEYS_JSON='{"my-app":{"sha256":"<sha256 of the key>","rpm":60}}'
     volumes:
       # Mount source code for hot reload in development
       - ./src:/app/src

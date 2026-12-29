@@ -22,6 +22,7 @@ async def main():
         BuyerConfig(
             seller_base_url=seller,
             agent_gateway_url=gateway,
+            agent_gateway_api_key=os.getenv("AGENT_GATEWAY_API_KEY"),
             network=os.getenv("NETWORK", "base-sepolia"),
             buyer_private_key=os.getenv("BUYER_PRIVATE_KEY"),
             expected_pay_to=os.environ["BUYER_EXPECTED_PAY_TO"],

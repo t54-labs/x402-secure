@@ -55,7 +55,7 @@ Configure via environment variables:
 export PROXY_UPSTREAM_VERIFY_URL=https://x402.org/facilitator/verify
 export PROXY_UPSTREAM_SETTLE_URL=https://x402.org/facilitator/settle
 
-# Risk engine (required unless PROXY_LOCAL_RISK=1)
+# Your own risk engine; for Trustline see "Risk Engine Integration"
 export RISK_ENGINE_URL=<risk engine base URL>
 # Or, for development only: in-memory risk sessions and traces in this process
 # export PROXY_LOCAL_RISK=1
@@ -136,21 +136,60 @@ Header value: base64 of this JSON (or the `evd.v1;mr=...` mandate reference form
 
 ## Risk Engine Integration
 
-When `PROXY_LOCAL_RISK` is not set, the proxy calls your risk engine at `RISK_ENGINE_URL`:
+`/x402/verify` forwards a payment upstream only after an explicit `allow` (and `/x402/settle` asks again when `PROXY_SETTLE_RISK_ENABLED` is set). An error, a timeout or an answer the proxy does not know never counts as one.
 
-- `POST /risk/evaluate`: called on every `/x402/verify` (and on `/x402/settle` when `PROXY_SETTLE_RISK_ENABLED` is set); must return `decision`, `decision_id`, `ttl_seconds`
-- `POST /risk/session` and `POST /risk/trace`: buyer calls to the gateway's `/risk/*` routes are forwarded here
+| Mode | Setting |
+|---|---|
+| Local, in memory, development only | `PROXY_LOCAL_RISK=1` |
+| Trustline | `RISK_ENGINE_COMPAT=trustline`, `TRUSTLINE_API_URL`, `TRUSTLINE_RISK_SERVICE_TOKEN`, `PUBLIC_API_KEYS_JSON` |
+| Your own engine | `RISK_ENGINE_URL`, optional `RISK_INTERNAL_TOKEN` (Bearer) |
 
-`RISK_INTERNAL_TOKEN` is sent as a Bearer token. `RISK_ENGINE_COMPAT=trustline` adapts session and trace payloads.
+**Your own engine** serves the same contract as this proxy: `POST /risk/session`, `/risk/trace` and `/risk/evaluate`; the last must return `decision`, `decision_id` (1 to 256 printable ASCII characters, no spaces) and `ttl_seconds` (an integer). An answer without a valid value for each is a 502 and the payment is not forwarded.
+
+**Trustline** is called at `/api/v1/validation/x402-risk/*` with `TRUSTLINE_RISK_SERVICE_TOKEN`; no other token is used for it.
+
+- `/risk/session`: `wallet_address` identifies the agent. `agent_did`, `app_id` and `agent_endpoint` are accepted and not forwarded.
+- `/risk/trace`: `agent_trace` is required (422 without it).
+- Evaluation: payer, recipient and amount come from the signed EIP-3009 authorization, the asset and resource from the payment requirements. `APPROVE` becomes `allow`, `DECLINE` becomes `deny`. The payer must be the session's wallet.
+- The payment must carry a `tid` (`X-RISK-TRACE`, or `ts` in `X-PAYMENT-SECURE`); otherwise 422 `TRACE_CONTEXT_MISSING`.
+- Only USDC on the networks the `x402` package lists can be valued; another asset is 422 `RISK_ASSET_UNSUPPORTED`.
+
+| Risk engine outcome | Status | `error.code` on `/x402/*` |
+|---|---|---|
+| deny / review | 403 | `RISK_DENIED` / `RISK_REVIEW` |
+| session or trace unknown | 404 | `RISK_SESSION_NOT_FOUND` / `RISK_TRACE_NOT_FOUND` |
+| session expired | 410 | `RISK_SESSION_EXPIRED` |
+| payer is not the session's wallet | 422 | `RISK_PAYER_MISMATCH` |
+| malformed or unknown answer | 502 | `RISK_ENGINE_INVALID_RESPONSE` |
+| unreachable, 5xx, or it refused this deployment's token or rate | 503 | `RISK_ENGINE_UNAVAILABLE` |
+| no answer within `RISK_TIMEOUT_S` | 504 | `RISK_ENGINE_TIMEOUT` |
+
+## Public API Keys
+
+`PUBLIC_API_KEYS_JSON` lists who may call `POST /risk/*`, `/x402/verify` and `/x402/settle`:
+
+```bash
+KEY="$(openssl rand -hex 32)"           # give this to the caller, once
+printf %s "$KEY" | shasum -a 256         # configure only the hash
+export PUBLIC_API_KEYS_JSON='{"my-app":{"sha256":"<64 lowercase hex>","rpm":60}}'
+```
+
+Callers send the key as `X-API-Key`. A missing or unknown key is 401; more than `rpm` requests in a minute is 429 with `Retry-After`. Both happen before anything is forwarded. These answers have FastAPI's `{"detail": ...}` body. The limit is counted per key in each worker process, so the effective limit is `rpm` times the number of processes.
+
+Keys are mandatory with `RISK_ENGINE_COMPAT=trustline` (503 without them), optional with your own engine, and ignored in local mode. The internal facilitator API has its own tokens and is not affected.
 
 ## Environment Variables
 
 - `PROXY_UPSTREAM_VERIFY_URL` / `PROXY_UPSTREAM_SETTLE_URL`: Upstream x402 facilitator URLs.
-- `RISK_ENGINE_URL`: Base URL of the risk engine that receives `/risk/evaluate` (and forwarded `/risk/session`, `/risk/trace`) calls. Required unless `PROXY_LOCAL_RISK=1`.
+- `RISK_ENGINE_COMPAT`: `trustline` to use Trustline; unset for your own engine.
+- `TRUSTLINE_API_URL`: Trustline base URL, shared with the internal facilitator API.
+- `TRUSTLINE_RISK_SERVICE_TOKEN`: Bearer token for Trustline's x402 risk API.
+- `PUBLIC_API_KEYS_JSON`: see "Public API Keys".
+- `RISK_ENGINE_URL`: Base URL of your own risk engine. Required when neither local mode nor Trustline is used.
+- `RISK_TIMEOUT_S`: Limit in seconds for one Trustline call and for forwarded `/risk/*` calls (default 10).
 - `PROXY_LOCAL_RISK`: `1` keeps risk sessions and traces in memory in this process instead of calling a risk engine. For development only; it is per process, so do not combine it with multiple workers.
 - `PROXY_LOCAL_RISK_TTL`: Lifetime in seconds of local-mode sessions and traces (default 900).
-- `RISK_INTERNAL_TOKEN`: Bearer token sent to the risk engine.
-- `RISK_ENGINE_COMPAT`: Set to `trustline` to adapt session and trace payloads to the Trustline API.
+- `RISK_INTERNAL_TOKEN`: Bearer token sent to your own risk engine.
 - `X402_SECURE_VI_RECEIPT_STORE`, `X402_SECURE_VI_RECEIPT_REDIS_URL`, `X402_SECURE_VI_RECEIPT_REDIS_TIMEOUT_SECONDS`, `X402_SECURE_VI_RECEIPT_TTL_SECONDS`: VI receipt store (see `env.example`).
 - `PROXY_TIMEOUT_S`: Timeout for upstream calls.
 - `PROXY_NETWORK_CHAIN_MAP`: JSON or `k:v` pairs extending network→chainId mapping for EIP-712 verification.

@@ -43,6 +43,7 @@ Examples demonstrating the x402-secure SDK for AI agent payments with AP2 verifi
 ### Optional (with defaults)
 - `AGENT_GATEWAY_URL` - Agent gateway base URL (default: http://localhost:8000)
   - Used by buyers for `/risk/*` endpoints and sellers for `/x402/*` proxy endpoints
+- `AGENT_GATEWAY_API_KEY` - The gateway's `X-API-Key` (default: none; the hosted gateway needs one, a local gateway does not)
 - `SELLER_BASE_URL` - Seller API URL (default: http://localhost:8010)
 - `NETWORK` - Blockchain network (default: base-sepolia)
 - `OPENAI_MODEL` - AI model (default: gpt-5-mini)

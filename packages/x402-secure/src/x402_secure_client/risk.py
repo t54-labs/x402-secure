@@ -16,11 +16,14 @@ def _is_evm_address(value: str) -> bool:
 
 
 class RiskClient:
-    def __init__(self, base_url: str):
+    def __init__(self, base_url: str, api_key: Optional[str] = None):
+        """api_key: the gateway's X-API-Key, sent only to base_url."""
         if not base_url:
             raise ValueError("base_url required for RiskClient")
         self.base_url = base_url.rstrip("/")
-        self.http = httpx.AsyncClient(timeout=15.0)
+        self.http = httpx.AsyncClient(
+            timeout=15.0, headers={"X-API-Key": api_key} if api_key else None
+        )
 
     async def create_session(
         self,

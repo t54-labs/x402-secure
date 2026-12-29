@@ -67,6 +67,8 @@ sequenceDiagram
         Proxy-->>Seller: success, transaction
     else deny / review
         Proxy-->>Seller: 403 {error: {code: RISK_DENIED | RISK_REVIEW}}
+    else no decision (error, timeout, unknown answer)
+        Proxy-->>Seller: 502 / 503 / 504, nothing forwarded
     end
 ```
 
@@ -121,9 +123,10 @@ PROXY_PAYMENT_AUTHORIZATION_KEY=<generate with openssl rand -hex 32>  # at least
 
 # Optional: forward /risk/* to Trustline instead of the local store
 # PROXY_LOCAL_RISK=0
-# RISK_ENGINE_URL=<TRUSTLINE_API_URL>
 # RISK_ENGINE_COMPAT=trustline
-# RISK_INTERNAL_TOKEN=<token>
+# TRUSTLINE_API_URL=<TRUSTLINE_API_URL>
+# TRUSTLINE_RISK_SERVICE_TOKEN=<token>
+# PUBLIC_API_KEYS_JSON=<caller keys; see proxy/README.md>
 ```
 
 Without `PROXY_PAYMENT_AUTHORIZATION_KEY`, `/x402/verify` and `/x402/settle` return 503. See `env.example.full` and `proxy/README.md` for every setting the proxy reads, including the VI receipt store (`X402_SECURE_VI_RECEIPT_*`).
@@ -174,9 +177,10 @@ services:
       - "8000:8000"
     environment:
       - PROXY_LOCAL_RISK=0
-      - RISK_ENGINE_URL=<TRUSTLINE_API_URL>
       - RISK_ENGINE_COMPAT=trustline
-      - RISK_INTERNAL_TOKEN=${RISK_INTERNAL_TOKEN}
+      - TRUSTLINE_API_URL=<TRUSTLINE_API_URL>
+      - TRUSTLINE_RISK_SERVICE_TOKEN=${TRUSTLINE_RISK_SERVICE_TOKEN}
+      - PUBLIC_API_KEYS_JSON=${PUBLIC_API_KEYS_JSON}
       - PROXY_UPSTREAM_VERIFY_URL=https://x402.org/facilitator/verify
       - PROXY_UPSTREAM_SETTLE_URL=https://x402.org/facilitator/settle
       - PROXY_PAYMENT_AUTHORIZATION_KEY=${PROXY_PAYMENT_AUTHORIZATION_KEY}
@@ -206,9 +210,10 @@ uv sync --no-dev
 
 # Configure environment
 export PROXY_LOCAL_RISK=0
-export RISK_ENGINE_URL=<TRUSTLINE_API_URL>
 export RISK_ENGINE_COMPAT=trustline
-export RISK_INTERNAL_TOKEN=<token>
+export TRUSTLINE_API_URL=<TRUSTLINE_API_URL>
+export TRUSTLINE_RISK_SERVICE_TOKEN=<token>
+export PUBLIC_API_KEYS_JSON=<caller keys; see proxy/README.md>
 export PROXY_UPSTREAM_VERIFY_URL=https://x402.org/facilitator/verify
 export PROXY_UPSTREAM_SETTLE_URL=https://x402.org/facilitator/settle
 export PROXY_PAYMENT_AUTHORIZATION_KEY=<same secret on every replica, at least 32 bytes>
@@ -313,9 +318,11 @@ events = tracer.events
 ```python
 # Risk session and trace management
 class RiskClient:
-    def __init__(self, base_url: str):
+    def __init__(self, base_url: str, api_key: Optional[str] = None):
         self.base_url = base_url.rstrip("/")
-        self.http = httpx.AsyncClient(timeout=15.0)
+        self.http = httpx.AsyncClient(
+            timeout=15.0, headers={"X-API-Key": api_key} if api_key else None
+        )
 
     async def create_session(self, *, agent_did: str,
                              wallet_address: Optional[str] = None,
@@ -408,7 +415,8 @@ async def process_payment_headers(request: Request) -> dict:
 #### Risk Evaluation
 
 ```python
-# Risk evaluation logic
+# Risk evaluation against your own risk engine. With RISK_ENGINE_COMPAT=trustline the proxy
+# calls Trustline's x402 risk API instead (proxy/src/x402_proxy/trustline_risk.py).
 async def evaluate_risk(context: dict, payment_context: dict) -> dict:
     # Build evaluation request
     evaluate_json = {
